@@ -29,6 +29,19 @@ QJsonObject flagPatchBody(const Akonadi::Item &item, const QSet<QByteArray> &cha
     return body;
 }
 
+GraphMailHandler::DraftEdit draftEdit(const QJsonObject &onServer, const QString &knownChangeKey)
+{
+    // Without a statement it is no draft: what is replaced is deleted.
+    if (!onServer.value(QLatin1String("isDraft")).toBool()) {
+        return DraftEdit::NotADraft;
+    }
+    const QString changeKey = onServer.value(QLatin1String("changeKey")).toString();
+    if (!knownChangeKey.isEmpty() && !changeKey.isEmpty() && changeKey != knownChangeKey) {
+        return DraftEdit::KeepBoth;
+    }
+    return DraftEdit::Replace;
+}
+
 void addMissingBcc(KMime::Message &message, const QStringList &bcc)
 {
     if (bcc.isEmpty()) {

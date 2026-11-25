@@ -25,6 +25,25 @@ private Q_SLOTS:
         QCOMPARE(GraphMailHandler::mimeType(), KMime::Message::mimeType());
     }
 
+    void shouldDecideWhatADraftEditMayDo()
+    {
+        using GraphMailHandler::DraftEdit;
+        const auto message = [](bool isDraft, const QString &changeKey) {
+            return QJsonObject{{QStringLiteral("isDraft"), isDraft}, {QStringLiteral("changeKey"), changeKey}};
+        };
+        const QString k1 = QStringLiteral("CK1");
+        const QString k2 = QStringLiteral("CK2");
+        QVERIFY(GraphMailHandler::draftEdit(message(true, k1), k1) == DraftEdit::Replace);
+        QVERIFY(GraphMailHandler::draftEdit(message(true, k2), k1) == DraftEdit::KeepBoth);
+        // Cached before the key was kept, or not stated by the server: no change to see.
+        QVERIFY(GraphMailHandler::draftEdit(message(true, k2), QString()) == DraftEdit::Replace);
+        QVERIFY(GraphMailHandler::draftEdit(message(true, QString()), k1) == DraftEdit::Replace);
+        // Received mail is left alone, whatever its key; so is what makes no statement.
+        QVERIFY(GraphMailHandler::draftEdit(message(false, k1), k1) == DraftEdit::NotADraft);
+        QVERIFY(GraphMailHandler::draftEdit(message(false, k2), k1) == DraftEdit::NotADraft);
+        QVERIFY(GraphMailHandler::draftEdit(QJsonObject(), k1) == DraftEdit::NotADraft);
+    }
+
     void shouldMapFlagsToPatchBody()
     {
         Item item;

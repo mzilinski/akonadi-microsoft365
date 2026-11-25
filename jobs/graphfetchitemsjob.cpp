@@ -57,11 +57,16 @@ static void addAddresses(KMime::Headers::Generics::AddressList *header, const QJ
     }
 }
 
-Item GraphFetchItemsJob::itemStubFromJson(const QJsonObject &message) const
+QString GraphFetchItemsJob::envelopeFields()
+{
+    return kEnvelopeFields;
+}
+
+Item GraphFetchItemsJob::itemStubFromJson(const QJsonObject &message, const Collection &collection)
 {
     Item item(KMime::Message::mimeType());
     item.setRemoteId(message.value(QLatin1String("id")).toString());
-    item.setParentCollection(mCollection);
+    item.setParentCollection(collection);
 
     if (message.value(QLatin1String("isRead")).toBool()) {
         item.setFlag(Akonadi::MessageFlags::Seen);
@@ -132,7 +137,7 @@ void GraphFetchItemsJob::onRequestFinished(KJob *job)
             }
             incomplete.append(message.value(QLatin1String("id")).toString());
         } else {
-            mChanged.append(itemStubFromJson(message));
+            mChanged.append(itemStubFromJson(message, mCollection));
         }
     }
     if (incomplete.isEmpty()) {
@@ -164,7 +169,7 @@ void GraphFetchItemsJob::fetchEnvelopes(const QStringList &ids)
         }
         for (const QJsonObject &message : batch->responses()) {
             if (!message.isEmpty()) {
-                mChanged.append(itemStubFromJson(message));
+                mChanged.append(itemStubFromJson(message, mCollection));
             }
         }
         emitResult();

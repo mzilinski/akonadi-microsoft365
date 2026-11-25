@@ -206,16 +206,21 @@ private:
     void uploadMailItem(const Akonadi::Item &item, const QString &folderRid, const Replay &replay);
     // Draft edits: Graph cannot replace MIME in place — recreate the draft, drop the old one.
     [[nodiscard]] bool isDraftsCollection(const Akonadi::Collection &col) const;
-    // Replaces a message in the Drafts folder, provided the server has it as a draft.
+    // Replaces a message in the Drafts folder, provided the server has it as a draft. One
+    // changed elsewhere since its payload was loaded is kept beside the new one.
     void replaceDraft(const Akonadi::Item &item, const Replay &replay);
-    void recreateDraft(const Akonadi::Item &item, const Replay &replay);
-    // MIME ingestion; calls done(remoteId, errorText, failedCreate) with an empty id on
+    // Deletes the old draft, unless it is to be kept (its JSON, else empty).
+    void recreateDraft(const Akonadi::Item &item, const QJsonObject &keep, const Replay &replay);
+    void keepOtherDraft(const Akonadi::Item &item, const QJsonObject &onServer, const Akonadi::Item &newItem, const Replay &replay);
+    // New id and changeKey, or an error text and, if the create itself failed, its job.
+    using MimeCreated = std::function<void(const QString &, const QString &, const QString &, KJob *)>;
+    // MIME ingestion; calls done(remoteId, changeKey, errorText, failedCreate) with an empty id on
     // failure. failedCreate is the creating request when that one failed (so nothing
     // was created and the replay may be held back), otherwise null.
     void createMimeMessage(const QByteArray &rawMime,
                            const QByteArray &contentType,
                            const QString &targetFolderRid,
-                           const std::function<void(const QString &, const QString &, KJob *)> &done);
+                           const MimeCreated &done);
     // Akonadi drops a cancelled change replay for good, so a change that failed only
     // because of the moment it was tried is held back instead: the resource goes
     // offline for a while, which returns the task to the head of its queue. Only what

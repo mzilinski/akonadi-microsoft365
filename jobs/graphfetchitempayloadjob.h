@@ -25,13 +25,20 @@ class GraphFetchItemPayloadJob : public KJob
 public:
     GraphFetchItemPayloadJob(GraphClient &client, const Akonadi::Item::List &items, QObject *parent = nullptr);
 
+    /// Also note which version of the message each payload is (its changeKey, as the
+    /// item's remote revision). Costs another round trip.
+    void setFetchChangeKeys(bool fetch);
+
     void start() override;
     /// The items with their payload; those deleted on the server meanwhile are left out.
     [[nodiscard]] Akonadi::Item::List items() const;
 
 private:
+    void fetchChangeKeys();
+    void fetchBodies();
     void applyMime(Akonadi::Item &item, const QByteArray &mime);
 
     GraphClient &mClient;
     Akonadi::Item::List mItems;
+    bool mFetchChangeKeys = false;
 };

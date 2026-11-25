@@ -22,6 +22,11 @@ GraphFetchItemPayloadJob::GraphFetchItemPayloadJob(GraphClient &client, const It
 {
 }
 
+void GraphFetchItemPayloadJob::setFetchChangeKeys(bool fetch)
+{
+    mFetchChangeKeys = fetch;
+}
+
 void GraphFetchItemPayloadJob::start()
 {
     if (mItems.isEmpty()) {
@@ -30,6 +35,46 @@ void GraphFetchItemPayloadJob::start()
         });
         return;
     }
+    if (mFetchChangeKeys) {
+        fetchChangeKeys();
+    } else {
+        fetchBodies();
+    }
+}
+
+void GraphFetchItemPayloadJob::fetchChangeKeys()
+{
+    // Before the bodies, not along with them: a message changed in between then has an
+    // older key than its body, which at worst looks like a conflict. The other way round
+    // a change made elsewhere would go unnoticed.
+    QList<GraphBatchJob::Call> calls;
+    calls.reserve(mItems.size());
+    for (const Item &item : std::as_const(mItems)) {
+        calls.append({GraphRequest::Method::Get, QStringLiteral("/me/messages/%1?$select=id,changeKey").arg(item.remoteId()), {}});
+    }
+    auto batch = new GraphBatchJob(mClient, calls, this);
+    batch->setIgnoreNotFound(true);
+    connect(batch, &KJob::result, this, [this, batch](KJob *job) {
+        if (job->error()) {
+            setError(job->error());
+            setErrorText(job->errorText());
+            emitResult();
+            return;
+        }
+        const QList<QJsonObject> responses = batch->responses();
+        for (int i = 0; i < mItems.size(); ++i) {
+            const QString key = responses.value(i).value(QLatin1String("changeKey")).toString();
+            if (!key.isEmpty()) {
+                mItems[i].setRemoteRevision(key);
+            }
+        }
+        fetchBodies();
+    });
+    batch->start();
+}
+
+void GraphFetchItemPayloadJob::fetchBodies()
+{
     // Through GraphBatchJob (20 to a /$batch): a throttled message is asked again by
     // itself, and one deleted meanwhile (404) does not fail the others.
     QList<GraphBatchJob::Call> calls;

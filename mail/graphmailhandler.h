@@ -35,6 +35,17 @@ namespace GraphMailHandler
 /// Returns (rawBody, contentType).
 [[nodiscard]] QPair<QByteArray, QByteArray> createFromMime(const Akonadi::Item &item);
 
+/// What an edit of a message in the Drafts folder may do to the server's copy.
+enum class DraftEdit {
+    Replace, ///< Still the version that was edited: the new one takes its place.
+    KeepBoth, ///< Changed elsewhere since: keep it beside the new one.
+    NotADraft, ///< Received or sent mail: leave it alone.
+};
+/// @p onServer is the message (isDraft, changeKey) as it is now, @p knownChangeKey that of
+/// the version the edited payload came from; empty when unknown (cached before it was
+/// kept), which cannot tell a change and replaces.
+[[nodiscard]] DraftEdit draftEdit(const QJsonObject &onServer, const QString &knownChangeKey);
+
 /// Puts the envelope's Bcc recipients (@p bcc, from the outbox item's AddressAttribute)
 /// into @p message when it carries no Bcc header of its own. Graph sends raw MIME
 /// with no envelope beside it: who is not named in the MIME gets nothing. Exchange

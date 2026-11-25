@@ -26,7 +26,7 @@ private:
         int requests = 0;
     };
 
-    [[nodiscard]] Run run(QList<ScriptedGraphServer::Reply> replies, const QStringList &ids)
+    [[nodiscard]] Run run(QList<ScriptedGraphServer::Reply> replies, const QStringList &ids, bool changeKeys = false)
     {
         ScriptedGraphServer server(std::move(replies));
         GraphOAuth auth(QStringLiteral("tenant"), QStringLiteral("client"), QStringLiteral("wallet"));
@@ -40,6 +40,7 @@ private:
             items.append(item);
         }
         auto job = new GraphFetchItemPayloadJob(client, items, this);
+        job->setFetchChangeKeys(changeKeys);
         QSignalSpy spy(job, &KJob::result);
         job->start();
         Run r;
@@ -70,6 +71,30 @@ private Q_SLOTS:
         QCOMPARE(r.items.size(), 1);
         QCOMPARE(r.items.first().remoteId(), QStringLiteral("m1"));
         QCOMPARE(r.items.first().payload<std::shared_ptr<KMime::Message>>()->subject()->asUnicodeString(), QStringLiteral("Hello"));
+    }
+
+    void shouldNoteTheVersionOfAPayload()
+    {
+        const QByteArray keys =
+            "{\"responses\":[{\"id\":\"1\",\"status\":404,\"body\":{\"error\":{\"code\":\"ErrorItemNotFound\",\"message\":\"gone\"}}},"
+            "{\"id\":\"0\",\"status\":200,\"body\":{\"id\":\"m1\",\"changeKey\":\"CK1\"}}]}";
+        const QByteArray bodies = "{\"responses\":[{\"id\":\"0\",\"status\":200,\"body\":\"" + mime() + "\"},{\"id\":\"1\",\"status\":200,\"body\":\"" + mime() + "\"}]}";
+        const Run r = run({{200, keys}, {200, bodies}}, {QStringLiteral("m1"), QStringLiteral("m2")}, true);
+        QCOMPARE(r.error, 0);
+        QCOMPARE(r.requests, 2);
+        QCOMPARE(r.items.size(), 2);
+        QCOMPARE(r.items.at(0).remoteRevision(), QStringLiteral("CK1"));
+        QVERIFY(r.items.at(1).remoteRevision().isEmpty());
+        QVERIFY(r.items.at(0).hasPayload());
+    }
+
+    void shouldNotAskForVersionsUnlessTold()
+    {
+        const QByteArray bodies = "{\"responses\":[{\"id\":\"0\",\"status\":200,\"body\":\"" + mime() + "\"}]}";
+        const Run r = run({{200, bodies}}, {QStringLiteral("m1")});
+        QCOMPARE(r.error, 0);
+        QCOMPARE(r.requests, 1);
+        QVERIFY(r.items.first().remoteRevision().isEmpty());
     }
 
     void shouldAskAgainForAThrottledMessage()

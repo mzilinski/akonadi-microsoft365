@@ -47,6 +47,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
+
 using namespace Akonadi;
 
 namespace
@@ -1271,6 +1273,11 @@ bool GraphResource::retrieveItems(const Akonadi::Item::List &items, [[maybe_unus
 
     // Mail: GET /me/messages/{id}/$value  -> raw MIME -> KMime::Message
     auto job = new GraphFetchItemPayloadJob(mClient, items, this);
+    // An edited draft is replaced as a whole; to tell whether it was changed elsewhere
+    // too, the version its payload was loaded from has to be known.
+    job->setFetchChangeKeys(std::any_of(items.cbegin(), items.cend(), [this](const Item &item) {
+        return isDraftsCollection(item.parentCollection());
+    }));
     connect(job, &KJob::result, this, [this, generation = mTaskGeneration](KJob *job) {
         fetchPayloadJobFinished(job, generation);
     });
@@ -1325,6 +1332,9 @@ void GraphResource::deliverFreshPayloads(const Item::List &filled, quint64 gener
         for (Item &item : fresh) {
             if (const Item *source = byId.value(item.id())) {
                 item.setPayloadFromData(source->payloadData());
+                if (!source->remoteRevision().isEmpty()) {
+                    item.setRemoteRevision(source->remoteRevision());
+                }
             }
         }
         if (fresh.isEmpty()) {
@@ -1452,10 +1462,8 @@ bool GraphResource::isDraftsCollection(const Akonadi::Collection &col) const
 
 void GraphResource::replaceDraft(const Akonadi::Item &item, const Replay &replay)
 {
-    // The Drafts folder can hold received mail too (moved there by hand). Recreating
-    // that would turn it into a draft and delete the original.
     auto req = new GraphRequest(mClient, this);
-    req->setPath(QStringLiteral("/me/messages/%1?$select=id,isDraft").arg(item.remoteId()));
+    req->setPath(QStringLiteral("/me/messages/%1?$select=isDraft,changeKey,parentFolderId,%2").arg(item.remoteId(), GraphFetchItemsJob::envelopeFields()));
     connect(req, &KJob::result, this, [this, req, item, replay](KJob *job) {
         if (job->error() && req->httpStatus() != 404) {
             if (!retryLater(job, replay, true, false)) {
@@ -1463,29 +1471,42 @@ void GraphResource::replaceDraft(const Akonadi::Item &item, const Replay &replay
             }
             return;
         }
-        // Gone on the server (404): the local draft is all there is, so it is created anew.
-        if (!job->error() && !req->responseObject().value(QLatin1String("isDraft")).toBool()) {
+        if (job->error()) {
+            // Gone on the server: the local draft is all there is, so it is created anew.
+            recreateDraft(item, {}, replay);
+            return;
+        }
+        const QJsonObject onServer = req->responseObject();
+        switch (GraphMailHandler::draftEdit(onServer, item.remoteRevision())) {
+        case GraphMailHandler::DraftEdit::Replace:
+            recreateDraft(item, {}, replay);
+            return;
+        case GraphMailHandler::DraftEdit::KeepBoth:
+            recreateDraft(item, onServer, replay);
+            return;
+        case GraphMailHandler::DraftEdit::NotADraft:
+            // The Drafts folder can hold received mail too (moved there by hand), and a
+            // draft may have been sent meanwhile. Recreating would delete the original.
             qCWarning(GRAPH_LOG) << "not replacing" << item.remoteId() << "in the Drafts folder: it is not a draft; the edit stays local";
             skipChange(replay);
             return;
         }
-        recreateDraft(item, replay);
     });
     req->start();
 }
 
-void GraphResource::recreateDraft(const Akonadi::Item &item, const Replay &replay)
+void GraphResource::recreateDraft(const Akonadi::Item &item, const QJsonObject &keep, const Replay &replay)
 {
     const auto [rawMime, contentType] = GraphMailHandler::createFromMime(item);
     if (rawMime.isEmpty()) {
-        changeProcessed();
+        skipChange(replay);
         return;
     }
     // Create first, delete afterwards — a failure in between must never lose content.
     createMimeMessage(rawMime,
                       contentType,
                       item.parentCollection().remoteId(),
-                      [this, item, replay](const QString &newId, const QString &error, KJob *failedCreate) {
+                      [this, item, keep, replay](const QString &newId, const QString &changeKey, const QString &error, KJob *failedCreate) {
                           if (newId.isEmpty()) {
                               // Only a failed create leaves nothing behind that a retry could duplicate.
                               if (retryLater(failedCreate, replay, false, false)) {
@@ -1494,27 +1515,61 @@ void GraphResource::recreateDraft(const Akonadi::Item &item, const Replay &repla
                               failChange(replay, error);
                               return;
                           }
+                          Item newItem(item);
+                          newItem.setRemoteId(newId);
+                          newItem.setRemoteRevision(changeKey);
+                          if (!keep.isEmpty()) {
+                              keepOtherDraft(item, keep, newItem, replay);
+                              return;
+                          }
                           auto del = new GraphRequest(mClient, this);
                           del->setMethod(GraphRequest::Method::Delete);
                           del->setPath(QStringLiteral("/me/messages/%1").arg(item.remoteId()));
-                          connect(del, &KJob::result, this, [this, item, newId, del, replay](KJob *dj) {
+                          connect(del, &KJob::result, this, [this, item, newItem, del, replay](KJob *dj) {
                               if (dj->error() && del->httpStatus() != 404) {
                                   // The new draft exists; committing it is still right. The stale copy
                                   // will surface in the next delta and can be deleted by the user.
                                   qCWarning(GRAPH_LOG) << "could not delete the old draft" << item.remoteId() << ":" << dj->errorText();
                               }
-                              Item newItem(item);
-                              newItem.setRemoteId(newId);
                               commitItem(replay, newItem);
                           });
                           del->start();
                       });
 }
 
+void GraphResource::keepOtherDraft(const Akonadi::Item &item, const QJsonObject &onServer, const Akonadi::Item &newItem, const Replay &replay)
+{
+    qCWarning(GRAPH_LOG) << "draft" << item.remoteId() << "was changed elsewhere too; keeping both versions";
+    if (onServer.value(QLatin1String("parentFolderId")).toString() != item.parentCollection().remoteId()) {
+        commitItem(replay, newItem); // filed elsewhere (deleted, say): that folder's delta has it
+        return;
+    }
+    Q_EMIT warning(i18n("The draft \"%1\" was also changed elsewhere. Both versions are kept.", onServer.value(QLatin1String("subject")).toString()));
+    // The local item becomes the new draft. The other version needs an item of its own:
+    // the delta may have reported its change before and would not list it again. Created
+    // in the resource's own session, it is not replayed to the server.
+    auto create = new ItemCreateJob(GraphFetchItemsJob::itemStubFromJson(onServer, item.parentCollection()), item.parentCollection(), this);
+    trackWork(create);
+    connect(create, &KJob::result, this, [this, newItem, replay](KJob *job) {
+        if (job->error()) {
+            qCWarning(GRAPH_LOG) << "could not show the other version of the draft:" << job->errorText();
+        }
+        commitItem(replay, newItem);
+    });
+}
+
+// Which version of a message the server answered with. Never null: committing an item
+// with a null revision would leave the one of the version it replaces.
+static QString changeKeyOf(const QJsonObject &message)
+{
+    const QString key = message.value(QLatin1String("changeKey")).toString();
+    return key.isEmpty() ? QStringLiteral("") : key;
+}
+
 void GraphResource::createMimeMessage(const QByteArray &rawMime,
                                       const QByteArray &contentType,
                                       const QString &targetFolderRid,
-                                      const std::function<void(const QString &, const QString &, KJob *)> &done)
+                                      const MimeCreated &done)
 {
     // Graph ingests MIME only on the unscoped /me/messages endpoint — the folder-scoped
     // variant rejects the identical body with HTTP 400 UnableToDeserializePostBody. The
@@ -1526,17 +1581,17 @@ void GraphResource::createMimeMessage(const QByteArray &rawMime,
     create->setRawBody(rawMime, contentType);
     connect(create, &KJob::result, this, [this, targetFolderRid, done, create](KJob *job) {
         if (job->error()) {
-            done(QString(), job->errorText(), job);
+            done(QString(), QString(), job->errorText(), job);
             return;
         }
         const QJsonObject response = create->responseObject();
         const QString id = response.value(QLatin1String("id")).toString();
         if (id.isEmpty()) {
-            done(QString(), i18n("The server did not return an identifier for the new message"), nullptr);
+            done(QString(), QString(), i18n("The server did not return an identifier for the new message"), nullptr);
             return;
         }
         if (response.value(QLatin1String("parentFolderId")).toString() == targetFolderRid) {
-            done(id, QString(), nullptr);
+            done(id, changeKeyOf(response), QString(), nullptr);
             return;
         }
         auto move = new GraphRequest(mClient, this);
@@ -1545,11 +1600,11 @@ void GraphResource::createMimeMessage(const QByteArray &rawMime,
         move->setBody(QJsonObject{{QStringLiteral("destinationId"), targetFolderRid}});
         connect(move, &KJob::result, this, [move, done](KJob *mj) {
             if (mj->error()) {
-                done(QString(), mj->errorText(), nullptr);
+                done(QString(), QString(), mj->errorText(), nullptr);
                 return;
             }
             const QString movedId = move->responseObject().value(QLatin1String("id")).toString();
-            done(movedId, movedId.isEmpty() ? i18n("The server did not return an identifier for the new message") : QString(), nullptr);
+            done(movedId, changeKeyOf(move->responseObject()), movedId.isEmpty() ? i18n("The server did not return an identifier for the new message") : QString(), nullptr);
         });
         move->start();
     });
@@ -1787,7 +1842,7 @@ void GraphResource::uploadMailItem(const Akonadi::Item &item, const QString &fol
         skipChange(replay);
         return;
     }
-    createMimeMessage(rawMime, contentType, folderRid, [this, item, replay](const QString &newId, const QString &error, KJob *failedCreate) {
+    createMimeMessage(rawMime, contentType, folderRid, [this, item, replay](const QString &newId, const QString &changeKey, const QString &error, KJob *failedCreate) {
         if (newId.isEmpty()) {
             // Only a failed create leaves nothing behind that a retry could duplicate.
             if (retryLater(failedCreate, replay, false, false)) {
@@ -1798,6 +1853,7 @@ void GraphResource::uploadMailItem(const Akonadi::Item &item, const QString &fol
         }
         Item newItem(item);
         newItem.setRemoteId(newId);
+        newItem.setRemoteRevision(changeKey);
         commitItem(replay, newItem);
     });
 }

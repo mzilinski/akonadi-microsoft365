@@ -30,10 +30,14 @@ public:
     /// The round started without a deltaLink, so it listed every message in the folder.
     [[nodiscard]] bool isFullListing() const;
 
+    /// The fields itemStubFromJson() reads, for a $select.
+    [[nodiscard]] static QString envelopeFields();
+    /// An item with the envelope of a message, without its body.
+    [[nodiscard]] static Akonadi::Item itemStubFromJson(const QJsonObject &message, const Akonadi::Collection &collection);
+
 private:
     void onRequestFinished(KJob *);
     void fetchEnvelopes(const QStringList &ids);
-    [[nodiscard]] Akonadi::Item itemStubFromJson(const QJsonObject &message) const;
 
     GraphClient &mClient;
     Akonadi::Collection mCollection;
