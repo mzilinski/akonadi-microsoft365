@@ -74,7 +74,8 @@ constexpr int kSignInRetrySeconds = 60;
 // recurrence patterns, Windows zone names on tasks. 2: event bodies in full with a
 // fingerprint of what was read, the server's showAs kept. 3: cancelled and changed
 // occurrences of series, reminders, what the server had of a task (body, status).
-constexpr int kPimMappingVersion = 3;
+// 4: optional attendees and rooms.
+constexpr int kPimMappingVersion = 4;
 // Version of the contact mapping, as kPimMappingVersion. 1: display names of e-mail
 // addresses, which single-valued fields the server had.
 constexpr int kContactMappingVersion = 1;

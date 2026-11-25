@@ -835,6 +835,14 @@ KCalendarCore::Event::Ptr toEvent(const QJsonObject &json)
         } else if (resp == QLatin1String("tentativelyAccepted")) {
             att.setStatus(Attendee::Tentative);
         }
+        // "required" is what KCalendarCore assumes anyway.
+        const QString type = ao.value(QLatin1String("type")).toString();
+        if (type == QLatin1String("optional")) {
+            att.setRole(Attendee::OptParticipant);
+        } else if (type == QLatin1String("resource")) {
+            att.setRole(Attendee::NonParticipant);
+            att.setCuType(Attendee::Resource);
+        }
         event->addAttendee(att);
     }
 

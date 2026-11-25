@@ -181,6 +181,37 @@ private Q_SLOTS:
         QCOMPARE(list.at(2).status(), Attendee::Tentative);
     }
 
+    void shouldMapAttendeeTypes()
+    {
+        QJsonObject json;
+        json.insert(QStringLiteral("id"), QStringLiteral("AAMkAGI2"));
+        QJsonArray attendees;
+        const auto withType = [](QJsonObject attendee, const QString &type) {
+            attendee.insert(QStringLiteral("type"), type);
+            return attendee;
+        };
+        attendees.append(withType(emailAddress(QStringLiteral("Bob"), QStringLiteral("bob@example.com")), QStringLiteral("required")));
+        attendees.append(withType(emailAddress(QStringLiteral("Carol"), QStringLiteral("carol@example.com")), QStringLiteral("optional")));
+        attendees.append(withType(emailAddress(QStringLiteral("Room 1"), QStringLiteral("room1@example.com")), QStringLiteral("resource")));
+        attendees.append(emailAddress(QStringLiteral("Dave"), QStringLiteral("dave@example.com")));
+        json.insert(QStringLiteral("attendees"), attendees);
+
+        const Event::Ptr event = GraphEventHandler::toEvent(json);
+        QVERIFY(event);
+        const Attendee::List list = event->attendees();
+        QCOMPARE(list.size(), 4);
+        QCOMPARE(list.at(0).role(), Attendee::ReqParticipant);
+        QCOMPARE(list.at(0).cuType(), Attendee::Individual);
+        QCOMPARE(list.at(1).role(), Attendee::OptParticipant);
+        QCOMPARE(list.at(1).cuType(), Attendee::Individual);
+        QCOMPARE(list.at(2).role(), Attendee::NonParticipant);
+        QCOMPARE(list.at(2).cuType(), Attendee::Resource);
+        QCOMPARE(list.at(3).role(), Attendee::ReqParticipant);
+        // The attendees are the server's: an edit in KDE must not write them back.
+        QVERIFY(!GraphEventHandler::toJson(event).contains(QLatin1String("attendees")));
+        QVERIFY(!GraphEventHandler::toJsonForUpdate(event).contains(QLatin1String("attendees")));
+    }
+
     void shouldMapWeeklyRecurrence()
     {
         QJsonObject json;
