@@ -206,7 +206,9 @@ private:
     void uploadMailItem(const Akonadi::Item &item, const QString &folderRid, const Replay &replay);
     // Draft edits: Graph cannot replace MIME in place — recreate the draft, drop the old one.
     [[nodiscard]] bool isDraftsCollection(const Akonadi::Collection &col) const;
+    // Replaces a message in the Drafts folder, provided the server has it as a draft.
     void replaceDraft(const Akonadi::Item &item, const Replay &replay);
+    void recreateDraft(const Akonadi::Item &item, const Replay &replay);
     // MIME ingestion; calls done(remoteId, errorText, failedCreate) with an empty id on
     // failure. failedCreate is the creating request when that one failed (so nothing
     // was created and the replay may be held back), otherwise null.

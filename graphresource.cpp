@@ -1452,6 +1452,30 @@ bool GraphResource::isDraftsCollection(const Akonadi::Collection &col) const
 
 void GraphResource::replaceDraft(const Akonadi::Item &item, const Replay &replay)
 {
+    // The Drafts folder can hold received mail too (moved there by hand). Recreating
+    // that would turn it into a draft and delete the original.
+    auto req = new GraphRequest(mClient, this);
+    req->setPath(QStringLiteral("/me/messages/%1?$select=id,isDraft").arg(item.remoteId()));
+    connect(req, &KJob::result, this, [this, req, item, replay](KJob *job) {
+        if (job->error() && req->httpStatus() != 404) {
+            if (!retryLater(job, replay, true, false)) {
+                failChange(replay, job->errorText());
+            }
+            return;
+        }
+        // Gone on the server (404): the local draft is all there is, so it is created anew.
+        if (!job->error() && !req->responseObject().value(QLatin1String("isDraft")).toBool()) {
+            qCWarning(GRAPH_LOG) << "not replacing" << item.remoteId() << "in the Drafts folder: it is not a draft; the edit stays local";
+            skipChange(replay);
+            return;
+        }
+        recreateDraft(item, replay);
+    });
+    req->start();
+}
+
+void GraphResource::recreateDraft(const Akonadi::Item &item, const Replay &replay)
+{
     const auto [rawMime, contentType] = GraphMailHandler::createFromMime(item);
     if (rawMime.isEmpty()) {
         changeProcessed();
