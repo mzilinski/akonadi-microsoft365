@@ -64,6 +64,7 @@ ecm_qt_declare_logging_category(graph_common_SRCS
 # ---- receiving resource ----------------------------------------------------
 set(graphresource_SRCS
     graphresource.cpp
+    graphfoldertree.cpp
     graphsyncstateattribute.cpp
     mail/graphmailhandler.cpp
     calendar/grapheventhandler.cpp
@@ -76,6 +77,7 @@ set(graphresource_SRCS
     jobs/graphfetchpimitemsjob.cpp
     jobs/graphmigrateidsjob.cpp
     graphresource.h
+    graphfoldertree.h
     graphsyncstateattribute.h
     mail/graphmailhandler.h
     calendar/grapheventhandler.h

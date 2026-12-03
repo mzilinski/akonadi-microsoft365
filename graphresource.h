@@ -183,12 +183,17 @@ private:
     void deliverFreshPayloads(const Akonadi::Item::List &filled, quint64 generation);
 
     void fetchFolderTree(quint64 generation);
-    // Resolve removed-collection tombstones against the local cache before delivery —
-    // CollectionSync drops removed entries whose parent is unknown.
+    // Resolve removed-collection tombstones and moved folders against the local cache
+    // before delivery: CollectionSync looks for both only under the parent they name.
     void deliverIncrementalTree(const Akonadi::Collection::List &changed,
                                 Akonadi::Collection::List extra,
                                 const Akonadi::Collection::List &removed,
                                 quint64 generation);
+    // Move the collections whose folder moved to another parent, then deliver the delta.
+    void moveThenDeliver(const QList<QPair<Akonadi::Collection, Akonadi::Collection>> &moves,
+                         const Akonadi::Collection::List &changed,
+                         const Akonadi::Collection::List &removed,
+                         quint64 generation);
     void fetchExtraCollections(quint64 generation); // calendars + contacts + todo lists
     // Continues fetchExtraCollections(); mExtraCollections is only replaced once both
     // list requests have succeeded, so a transient failure cannot surface as deletions.

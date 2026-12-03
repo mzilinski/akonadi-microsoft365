@@ -8,6 +8,7 @@
 
 #include "graph_debug.h"
 #include "graphclient/auth/graphoauth.h"
+#include "graphfoldertree.h"
 #include "graphresourceadaptor.h"
 #include "graphretrypolicy.h"
 #include "graphsettingsbase.h"
@@ -31,6 +32,7 @@
 #include <Akonadi/CollectionFetchJob>
 #include <Akonadi/CollectionFetchScope>
 #include <Akonadi/CollectionModifyJob>
+#include <Akonadi/CollectionMoveJob>
 #include <Akonadi/EntityDisplayAttribute>
 #include <Akonadi/ItemCreateJob>
 #include <Akonadi/ItemDeleteJob>
@@ -48,6 +50,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <memory>
 
 using namespace Akonadi;
 
@@ -936,11 +939,12 @@ void GraphResource::deliverIncrementalTree(const Akonadi::Collection::List &chan
                                            const Akonadi::Collection::List &removed,
                                            quint64 generation)
 {
-    // CollectionSync matches a removed collection only inside its parent's bucket, so
-    // a tombstone carrying just the remote id is silently dropped. Resolve each one to
-    // the locally cached collection (whose parent chain is intact) before delivering.
-    // The mail folders an incremental delta does not mention are needed too, for the
-    // names the extra collections must not take.
+    // CollectionSync matches a changed or removed collection only inside its parent's
+    // bucket: a tombstone carrying just the remote id is silently dropped, and a folder
+    // moved to another parent is created a second time. Resolve each tombstone to the
+    // locally cached collections (whose parent chain is intact), and move the moved
+    // ones here first (planFolderTree). The mail folders an incremental delta does not
+    // mention are needed too, for the names the extra collections must not take.
     auto fetch = new CollectionFetchJob(Collection::root(), CollectionFetchJob::Recursive, this);
     fetch->fetchScope().setResource(identifier());
     fetch->fetchScope().setAncestorRetrieval(CollectionFetchScope::Parent);
@@ -949,6 +953,7 @@ void GraphResource::deliverIncrementalTree(const Akonadi::Collection::List &chan
             return;
         }
         Collection::List resolved;
+        QList<QPair<Collection, Collection>> moves;
         QSet<QString> taken;
         if (job->error()) {
             qCWarning(GRAPH_LOG) << "could not resolve removed collections:" << job->errorText();
@@ -963,21 +968,17 @@ void GraphResource::deliverIncrementalTree(const Akonadi::Collection::List &chan
             for (const Collection &col : std::as_const(extra)) {
                 skip.insert(col.remoteId());
             }
-            QHash<QString, Collection> byRid;
             const auto locals = qobject_cast<CollectionFetchJob *>(job)->collections();
             for (const Collection &col : locals) {
-                byRid.insert(col.remoteId(), col);
                 if (!skip.contains(col.remoteId()) && col.parentCollection().remoteId() == mRootCollection.remoteId()) {
                     taken.insert(col.name());
                 }
             }
-            for (const Collection &col : removed) {
-                const auto it = byRid.constFind(col.remoteId());
-                if (it != byRid.constEnd()) {
-                    resolved.append(*it);
-                } // not found locally -> already gone
-            }
-            qCDebug(GRAPH_LOG) << "resolved" << resolved.size() << "of" << removed.size() << "removed collections";
+            const GraphFolderTreePlan plan = planFolderTree(locals, changed, removed);
+            resolved = plan.removed;
+            moves = plan.moves;
+            qCDebug(GRAPH_LOG) << "resolved" << resolved.size() << "local collections for" << removed.size() << "removed folders," << moves.size()
+                               << "folders moved";
         }
         for (const Collection &col : std::as_const(changed)) {
             if (col.parentCollection().remoteId() == mRootCollection.remoteId()) {
@@ -987,8 +988,40 @@ void GraphResource::deliverIncrementalTree(const Akonadi::Collection::List &chan
         giveUniqueNames(extra, taken);
         Collection::List all = changed;
         all.append(extra);
-        collectionsRetrievedIncremental(all, resolved);
+        moveThenDeliver(moves, all, resolved, generation);
     });
+}
+
+void GraphResource::moveThenDeliver(const QList<QPair<Akonadi::Collection, Akonadi::Collection>> &moves,
+                                    const Akonadi::Collection::List &changed,
+                                    const Akonadi::Collection::List &removed,
+                                    quint64 generation)
+{
+    if (moves.isEmpty()) {
+        collectionsRetrievedIncremental(changed, removed);
+        return;
+    }
+    // Moved here, not replayed to the server: the resource's own session is ignored by
+    // its change recorder. A move that fails drops the old collection instead, so the
+    // folder is made again under its new parent rather than kept twice.
+    struct Pending {
+        int left;
+        Collection::List removed;
+    };
+    auto pending = std::make_shared<Pending>(Pending{static_cast<int>(moves.size()), removed});
+    for (const auto &[local, parent] : moves) {
+        auto move = new CollectionMoveJob(local, parent, this);
+        connect(move, &KJob::result, this, [this, pending, local, changed, generation](KJob *job) {
+            if (job->error()) {
+                qCWarning(GRAPH_LOG) << "could not move collection" << local.name() << ":" << job->errorText();
+                pending->removed.append(local);
+            }
+            if (--pending->left > 0 || isStale(generation)) {
+                return;
+            }
+            collectionsRetrievedIncremental(changed, pending->removed);
+        });
+    }
 }
 
 void GraphResource::retrieveItems(const Akonadi::Collection &collection)
